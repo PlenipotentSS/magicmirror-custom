@@ -24,6 +24,8 @@ const MIN_C = 16, MAX_C = 28, DEFAULT_C = 21;
 const HVAC = { 0: "unknown", 1: "on", 2: "off", 3: "precondition", 5: "residual_heating", 6: "keep_temp", 7: "heatstroke_prevention" };
 const POWER = { 0: "unknown", 1: "sleep", 2: "wink", 3: "accessory", 4: "drive", 5: "charging", 6: "sleep_charge", 7: "updating" };
 const HVAC_OFF = 2, HVAC_PRECONDITION = 3;
+const HVAC_RUNNING = new Set(["on", "precondition", "keep_temp"]);
+const CONFIRM_TRIES = 9, CONFIRM_EVERY_MS = 5000;   // up to ~45 s for the car to report the change
 
 function load(file) {
   const opts = { keepCase: true, longs: String, enums: Number, defaults: true, oneofs: true,
@@ -115,7 +117,19 @@ async function climate(on, tempC) {
   }
   await call(vehicleStub, "SetCabinTemperature",
     { temperature: on ? tempC : 0, state: on ? HVAC_PRECONDITION : HVAC_OFF, vehicle_id: v.vehicle_id }, meta);
-  return { result: "ok", climate: on ? "on" : "off", tempC: on ? tempC : null, woke };
+  // The car's reported state lags the command (2026-11-28: a readback right after "on" still said asleep / off while
+  // the climate was running). Poll until it reports the change, so callers can say "confirmed" or "not yet".
+  let last = null;
+  for (let i = 0; i < CONFIRM_TRIES; i++) {
+    await new Promise(r => setTimeout(r, CONFIRM_EVERY_MS));
+    try {
+      last = summary(await vehicle(s));
+      if (on ? HVAC_RUNNING.has(last.hvac) : last.hvac === "off") break;
+    } catch (_) { /* keep trying; the command itself already went through */ }
+  }
+  const confirmed = !!last && (on ? HVAC_RUNNING.has(last.hvac) : last.hvac === "off");
+  return { result: "ok", climate: on ? "on" : "off", tempC: on ? tempC : null, woke, confirmed,
+    reported: last && { power: last.power, hvac: last.hvac, interiorTempC: last.interiorTempC } };
 }
 
 async function main(argv) {
