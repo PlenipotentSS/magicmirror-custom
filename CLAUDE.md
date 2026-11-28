@@ -183,6 +183,34 @@ Both mirrors have MMM-Remote-Control and MMM-Universal-Pir (PIR wired to GPIO 24
 - `token.json` must be manually refreshed if the Pi was offline long enough for the
   refresh token to expire — run `node authorize.js` or refresh from dev machine and scp
 
+### MMM-RivianCar (Mirror 2)
+- Rivian GraphQL gateway, session in `modules/MMM-RivianCar/token.json` (gitignored; deploy never overwrites it)
+- **Never logs in by itself.** Every Rivian login can text Steven an MFA code; on 2026-11-27 the old
+  re-login-every-cycle code texted him every 5 minutes. When the session dies, `node_helper.js` marks
+  `token.json` `needsCode`, shows "Rivian needs a new login code", and waits. It re-reads `token.json` every
+  cycle, so a new login is picked up within 5 minutes without a restart.
+- Logins live in `rivian-auth.js` (`status | request | code <digits>`). A code request is kept in
+  `token.json` `pending` until the code works, so it never breaks a working session. Limits: requests 90 s apart,
+  4 an hour; a requested code expires after 15 min.
+- **Wren runs the login with Steven** (Hermes, `hermes-setup/CLAUDE.md` "Magic Mirror logins"): its watcher sees
+  `needs_code` and texts him; he replies READY → `request`; he sends the code → `code <digits>`.
+  Wren's key `wren-mirror-auth` is pinned in Mirror 2's `~/.ssh/authorized_keys` to
+  `from="10.10.10.60",command=".../MMM-RivianCar/rivian-auth-ssh.sh",restrict`, which allows only those three
+  commands.
+- By hand on the Pi: `cd ~/MagicMirror/modules/MMM-RivianCar && node rivian-auth.js request`, then
+  `node rivian-auth.js code 123456`.
+
+### MMM-LucidCar (Mirror 2)
+- gRPC to Lucid's mobile gateway; session in `modules/MMM-LucidCar/token.json` (gitignored). Lucid logins need
+  no code, and sessions last ~5 min. The module refreshes them with the refresh token (`GetNewJWTToken`).
+- **Stable device id** (2026-11-28): logins send a `device_id` that's kept in `token.json`. Without it Lucid returned
+  no refresh token, so the module logged in fresh every cycle (~288 a day), each time as a new random device.
+- **Cabin climate:** `lucid-ctl.js status | climate on [°C 16-28] | climate off` (`proto/climate_control.proto` =
+  `SetCabinTemperature` + `WakeupVehicle`, field numbers from python-lucidmotors 1.4.2). It wakes a sleeping car
+  first, uses `token.json` read-only (its own login otherwise), and allows at most 30 commands a day.
+- **Wren** (`wren-car`, Stereo's tool; `hermes-setup/CLAUDE.md` "Lucid Air climate") reaches it with key
+  `wren-car-ctl`, which `authorized_keys` pins to `from="10.10.10.60",command=".../MMM-LucidCar/lucid-ctl-ssh.sh",restrict`.
+
 ### MMM-Gif
 - Animated gif slides across the bottom of the screen
 - Config options: `gifs[]`, `travelDuration`, `pauseInterval`, `width`, `bottomOffset`

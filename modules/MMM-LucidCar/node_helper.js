@@ -87,11 +87,13 @@ module.exports = NodeHelper.create({
         this.refreshToken = t.refresh_token;
         this.tokenExpiry = t.expiry_at || 0;
         this.vehicleId = t.vehicle_id || null;
+        this.deviceId = t.device_id || null;
         console.log("[MMM-LucidCar] Token loaded, vehicle:", this.vehicleId || "unknown");
       }
     } catch (e) {
       console.warn("[MMM-LucidCar] No token on disk:", e.message);
     }
+    if (!this.deviceId) this.deviceId = "mmm-lucidcar-" + Math.random().toString(36).slice(2, 12);
   },
 
   _saveToken(idToken, refreshToken, expirySec) {
@@ -108,6 +110,7 @@ module.exports = NodeHelper.create({
         refresh_token: this.refreshToken,
         expiry_at: this.tokenExpiry,
         vehicle_id: this.vehicleId || null,
+        device_id: this.deviceId || null,
       }, null, 2));
     } catch (e) {
       console.warn("[MMM-LucidCar] Could not save token:", e.message);
@@ -163,7 +166,10 @@ module.exports = NodeHelper.create({
         password,
         notification_channel_type: 1,
         os: 1,
-        notification_device_token: "mmm-lucidcar-" + Math.random().toString(36).slice(2),
+        // One stable device per mirror (2026-11-28). Without device_id Lucid returned no refresh token, so the
+        // module logged in fresh every 5-minute cycle and registered a new random device each time.
+        device_id: this.deviceId,
+        notification_device_token: this.deviceId,
         locale: "en_US",
         client_name: "mmm-lucidcar/1.0",
       };

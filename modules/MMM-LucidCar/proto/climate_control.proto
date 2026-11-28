@@ -1,0 +1,23 @@
+// Cabin climate commands for lucid-ctl.js. Only the two calls it needs, taken from Lucid's mobile gateway as decoded
+// by the python-lucidmotors project (lucidmotors 1.4.2, vehicle_state_service). Kept in its own file and loaded on its
+// own so vehicle_state_service.proto (read-only status, used by node_helper.js) stays untouched.
+syntax = "proto3";
+
+package mobilegateway.protos;
+
+message SetCabinTemperatureRequest {
+  double temperature = 1;   // °C; ignored when state = HVAC_OFF
+  int32 state = 2;          // HvacPower: 2 = HVAC_OFF, 3 = HVAC_PRECONDITION
+  string vehicle_id = 3;
+}
+message SetCabinTemperatureResponse {}
+
+message WakeupVehicleRequest {
+  string vehicle_id = 1;
+}
+message WakeupVehicleResponse {}
+
+service VehicleStateService {
+  rpc WakeupVehicle(WakeupVehicleRequest) returns (WakeupVehicleResponse) {}
+  rpc SetCabinTemperature(SetCabinTemperatureRequest) returns (SetCabinTemperatureResponse) {}
+}
