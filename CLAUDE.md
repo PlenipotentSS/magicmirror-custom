@@ -200,6 +200,17 @@ Both mirrors have MMM-Remote-Control and MMM-Universal-Pir (PIR wired to GPIO 24
 - By hand on the Pi: `cd ~/MagicMirror/modules/MMM-RivianCar && node rivian-auth.js request`, then
   `node rivian-auth.js code 123456`.
 
+### MMM-LucidCar (Mirror 2)
+- gRPC to Lucid's mobile gateway; session in `modules/MMM-LucidCar/token.json` (gitignored). Lucid logins need
+  no code, and sessions last ~5 min. The module refreshes them with the refresh token (`GetNewJWTToken`).
+- **Stable device id** (2026-11-28): logins send a `device_id` that's kept in `token.json`. Without it Lucid returned
+  no refresh token, so the module logged in fresh every cycle (~288 a day), each time as a new random device.
+- **Cabin climate:** `lucid-ctl.js status | climate on [°C 16-28] | climate off` (`proto/climate_control.proto` =
+  `SetCabinTemperature` + `WakeupVehicle`, field numbers from python-lucidmotors 1.4.2). It wakes a sleeping car
+  first, uses `token.json` read-only (its own login otherwise), and allows at most 30 commands a day.
+- **Wren** (`wren-car`, Stereo's tool; `hermes-setup/CLAUDE.md` "Lucid Air climate") reaches it with key
+  `wren-car-ctl`, which `authorized_keys` pins to `from="10.10.10.60",command=".../MMM-LucidCar/lucid-ctl-ssh.sh",restrict`.
+
 ### MMM-Gif
 - Animated gif slides across the bottom of the screen
 - Config options: `gifs[]`, `travelDuration`, `pauseInterval`, `width`, `bottomOffset`
