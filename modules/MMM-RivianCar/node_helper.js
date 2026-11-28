@@ -3,8 +3,8 @@ const fetch = require("node-fetch");
 const fs = require("fs");
 const path = require("path");
 const { v4: uuidv4 } = require("uuid");
-
-const TOKEN_FILE = path.join(__dirname, "token.json");
+// Logins live in rivian-auth.js and only run when Wren (or the on-mirror code box) asks: never automatically.
+const auth = require("./rivian-auth");
 
 const GQL_GATEWAY = "https://rivian.com/api/gql/gateway/graphql";
 
@@ -67,32 +67,27 @@ module.exports = NodeHelper.create({
       if (this.config) this._run();
     }
     if (notification === "RIVIAN_OTP") {
-      // Frontend sends OTP code entered by user
-      this._validateOtp(payload.otpCode).catch(e => {
-        this.sendSocketNotification("RIVIAN_ERROR", { message: e.message });
-      });
+      // A code typed into the on-mirror box (only works after a code was requested via Wren / rivian-auth.js)
+      auth.submitCode(payload.otpCode)
+        .then(r => (r.result === "logged_in" ? this._run()
+          : this.sendSocketNotification("RIVIAN_ERROR", { message: r.message })))
+        .catch(e => this.sendSocketNotification("RIVIAN_ERROR", { message: e.message }));
     }
   },
 
-  // ── Persistence ───────────────────────────────────────────────────────────
+  // ── Persistence (token.json, shared with rivian-auth.js) ──────────────────
 
   _loadSession() {
-    try {
-      if (fs.existsSync(TOKEN_FILE)) {
-        this.session = JSON.parse(fs.readFileSync(TOKEN_FILE, "utf8"));
-        this.vehicleId = this.session.vehicleId || null;
-        console.log("[MMM-RivianCar] Session loaded from disk");
-      }
-    } catch (e) {
-      console.warn("[MMM-RivianCar] Could not load session:", e.message);
-    }
+    this.session = auth.load();
+    this.vehicleId = this.session.vehicleId || null;
   },
 
   _saveSession(data) {
-    this.session = { ...this.session, ...data };
+    const latest = auth.load();          // rivian-auth.js may have written since we loaded
+    this.session = { ...latest, ...data };
     if (this.vehicleId) this.session.vehicleId = this.vehicleId;
     try {
-      fs.writeFileSync(TOKEN_FILE, JSON.stringify(this.session, null, 2));
+      auth.save(this.session);
     } catch (e) {
       console.warn("[MMM-RivianCar] Could not save session:", e.message);
     }
@@ -127,100 +122,27 @@ module.exports = NodeHelper.create({
     };
   },
 
-  // ── Auth flow ─────────────────────────────────────────────────────────────
+  // ── Auth state ────────────────────────────────────────────────────────────
+  // No automatic login, ever: each Rivian login can text Steven an MFA code (2026-11-27 it re-logged in every
+  // 5 minutes). Without a session the module marks token.json needsCode and waits for Wren to run
+  // rivian-auth.js request / code (see that file). token.json is re-read every cycle to pick that up.
 
   async _ensureSession() {
-    // Already have a valid user session
-    if (this.session?.userSessionToken && this.session?.accessToken) return;
-    await this._login();
-  },
-
-  async _login() {
-    console.log("[MMM-RivianCar] Creating CSRF token...");
-    const csrfData = await this._gql({
-      operationName: "CreateCSRFToken",
-      query: "mutation CreateCSRFToken { createCsrfToken { __typename csrfToken appSessionToken } }",
-    });
-    this._saveSession({
-      csrfToken:       csrfData.createCsrfToken.csrfToken,
-      appSessionToken: csrfData.createCsrfToken.appSessionToken,
-    });
-
-    console.log("[MMM-RivianCar] Logging in as", this.config.username);
-    const loginData = await this._gql(
-      {
-        operationName: "Login",
-        query: `mutation Login($email: String!, $password: String!) {
-  login(email: $email, password: $password) {
-    __typename
-    ... on MobileLoginResponse {
-      __typename accessToken refreshToken userSessionToken
+    this._loadSession();
+    if (auth.hasSession(this.session)) {
+      if (this.waitingForCode) console.log("[MMM-RivianCar] New Rivian session found, resuming");
+      this.waitingForCode = false;
+      return true;
     }
-    ... on MobileMFALoginResponse {
-      __typename otpToken
+    if (!this.session.needsCode) {
+      this.session = auth.markNeedsCode(Object.keys(this.session).length ? "no session" : "never logged in");
     }
-  }
-}`,
-        variables: { email: this.config.username, password: this.config.password },
-      },
-      {
-        "Csrf-Token": this.session.csrfToken,
-        "A-Sess":     this.session.appSessionToken,
-      }
-    );
-
-    const login = loginData.login;
-    if (login.__typename === "MobileMFALoginResponse") {
-      // Need OTP — save otpToken and prompt user
-      this._saveSession({ otpToken: login.otpToken });
-      console.log("[MMM-RivianCar] MFA required — waiting for OTP");
-      this.sendSocketNotification("RIVIAN_NEED_OTP", {});
-      return;
+    if (!this.waitingForCode) {
+      console.warn("[MMM-RivianCar] No Rivian session: waiting for a login code via Wren (no automatic login)");
+      this.waitingForCode = true;
     }
-
-    // Direct login success
-    this._saveSession({
-      accessToken:      login.accessToken,
-      refreshToken:     login.refreshToken,
-      userSessionToken: login.userSessionToken,
-      otpToken:         null,
-    });
-    console.log("[MMM-RivianCar] Logged in successfully");
-  },
-
-  async _validateOtp(otpCode) {
-    console.log("[MMM-RivianCar] Validating OTP...");
-    const data = await this._gql(
-      {
-        operationName: "LoginWithOTP",
-        query: `mutation LoginWithOTP($email: String!, $otpCode: String!, $otpToken: String!) {
-  loginWithOTP(email: $email, otpCode: $otpCode, otpToken: $otpToken) {
-    __typename
-    ... on MobileLoginResponse {
-      __typename accessToken refreshToken userSessionToken
-    }
-  }
-}`,
-        variables: {
-          email:    this.config.username,
-          otpCode,
-          otpToken: this.session.otpToken,
-        },
-      },
-      {
-        "Csrf-Token": this.session.csrfToken,
-        "A-Sess":     this.session.appSessionToken,
-      }
-    );
-    const login = data.loginWithOTP;
-    this._saveSession({
-      accessToken:      login.accessToken,
-      refreshToken:     login.refreshToken,
-      userSessionToken: login.userSessionToken,
-      otpToken:         null,
-    });
-    console.log("[MMM-RivianCar] OTP validated, logged in");
-    this._run();
+    this.sendSocketNotification("RIVIAN_ERROR", { message: "Rivian needs a new login code. Wren will text Steven." });
+    return false;
   },
 
   // ── Vehicle discovery ─────────────────────────────────────────────────────
@@ -317,18 +239,15 @@ module.exports = NodeHelper.create({
 
   async _run() {
     try {
-      await this._ensureSession();
-      // If we ended up waiting for OTP, stop here
-      if (!this.session?.userSessionToken) return;
+      if (!(await this._ensureSession())) return;
       await this._discoverVehicle();
       await this._fetchState();
     } catch (e) {
       // If auth failed, clear session so next run re-authenticates
       if (e.code === "UNAUTHENTICATED" || e.code === "UNAUTHORIZED") {
-        console.warn("[MMM-RivianCar] Session expired — clearing, will re-auth next cycle");
-        this.session = null;
-        this.vehicleId = null;
-        try { fs.unlinkSync(TOKEN_FILE); } catch (_) {}
+        console.warn("[MMM-RivianCar] Session expired: waiting for a login code via Wren (no automatic login)");
+        this.session = auth.markNeedsCode("session expired");
+        this.waitingForCode = true;
       }
       console.error("[MMM-RivianCar] Run error:", e.message);
       this.sendSocketNotification("RIVIAN_ERROR", { message: e.message });
